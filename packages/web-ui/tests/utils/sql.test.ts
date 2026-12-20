@@ -262,6 +262,51 @@ describe('sql utils', () => {
                 extractTableName('SELECT * FROM (SELECT * FROM users WHERE active = 1) sub'),
             ).toBeNull();
         });
+
+        it('should read the table from the top-level FROM, not one inside a call', () => {
+            expect(
+                extractTableName('SELECT id, EXTRACT(YEAR FROM created_at) AS y FROM orders'),
+            ).toBe('orders');
+            expect(
+                extractTableName('SELECT id, EXTRACT(YEAR FROM (created_at)) AS y FROM orders'),
+            ).toBe('orders');
+            expect(
+                extractTableName('SELECT id, SUBSTRING(name FROM 2 FOR 3) AS s FROM customers'),
+            ).toBe('customers');
+            expect(extractTableName("SELECT id, TRIM(LEADING '0' FROM code) AS c FROM items")).toBe(
+                'items',
+            );
+            // A scalar subquery is another computed column of `t`.
+            expect(
+                extractTableName(
+                    'SELECT id, (SELECT name FROM other o WHERE o.id = t.oid) AS n FROM t',
+                ),
+            ).toBe('t');
+            expect(extractTableName('SELECT x FROM t WHERE y IN (SELECT y FROM u)')).toBe('t');
+            expect(extractTableName('SELECT [from] FROM orders')).toBe('orders');
+            expect(extractTableName('SELECT * FROM(SELECT 1) x')).toBeNull();
+        });
+
+        it('should ignore FROM and other keywords inside string literals', () => {
+            expect(
+                extractTableName("SELECT id, 'imported from legacy' AS note FROM customers"),
+            ).toBe('customers');
+            expect(extractTableName('SELECT $$from legacy$$ AS n FROM customers')).toBe(
+                'customers',
+            );
+            expect(
+                extractTableName("SELECT id, name FROM customers WHERE note LIKE '%join%'"),
+            ).toBe('customers');
+            expect(extractTableName("SELECT id FROM t WHERE label = 'count(*)'")).toBe('t');
+            expect(extractTableName("SELECT id FROM t WHERE kind = 'union'")).toBe('t');
+        });
+
+        it('should return null when dialects read a different table', () => {
+            // MySQL reads `'a\' from legacy'` as one string; Postgres ends it at `\'`.
+            expect(extractTableName("SELECT 'a\\' from legacy', b FROM customers")).toBeNull();
+            // MySQL sees an unterminated string and no FROM; the other readings agree.
+            expect(extractTableName("SELECT 'C:\\' AS p FROM files")).toBe('files');
+        });
     });
 
     describe('extractEditableViewDefinition', () => {

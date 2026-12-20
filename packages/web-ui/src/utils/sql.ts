@@ -339,37 +339,101 @@ export function extractTableName(sql: string, expectedSchema?: string | null): s
         return null;
     }
 
+    // The checks below skip string literals and comments: `'%join%'` or
+    // `'count(*)'` in a filter doesn't change what the query returns.
+
     // Check if it's an aggregate query (COUNT, SUM, AVG, MIN, MAX, GROUP BY, HAVING)
     // These don't return table rows, so we shouldn't fetch PK
     if (
-        /\b(COUNT|SUM|AVG|MIN|MAX)\s*\(/i.test(cleaned) ||
-        /\bGROUP\s+BY\b/i.test(cleaned) ||
-        /\bHAVING\b/i.test(cleaned)
+        matchesOutsideStrings(cleaned, /\b(COUNT|SUM|AVG|MIN|MAX)\s*\(/i) ||
+        matchesOutsideStrings(cleaned, /\bGROUP\s+BY\b/i) ||
+        matchesOutsideStrings(cleaned, /\bHAVING\b/i)
     ) {
         return null;
     }
 
     // JOINs produce rows from multiple tables - not safely editable against a single table
-    if (/\bJOIN\b/i.test(cleaned)) {
+    if (matchesOutsideStrings(cleaned, /\bJOIN\b/i)) {
         return null;
     }
 
     // Set operations combine results from multiple queries
-    if (/\b(UNION|INTERSECT|EXCEPT)\b/i.test(cleaned)) {
+    if (matchesOutsideStrings(cleaned, /\b(UNION|INTERSECT|EXCEPT)\b/i)) {
         return null;
     }
 
-    // Subquery in FROM clause (derived table)
-    if (/\bFROM\s*\(/i.test(cleaned)) {
-        return null;
+    // The table is the one after the statement's top-level FROM: a FROM inside
+    // a call (`EXTRACT(YEAR FROM d)`, `TRIM(LEADING '0' FROM c)`), a subquery or
+    // a string literal names something else. The dialect is not known here and
+    // dialects lex strings differently (MySQL backslash escapes, Postgres
+    // dollar quotes), so every reading is tried. A reading that finds no FROM
+    // is skipped; readings that name different tables leave the result
+    // read-only rather than guess.
+    let table: string | null = null;
+    for (const dialect of MASK_DIALECTS) {
+        const fromIndex = topLevelFromIndex(maskNonCode(cleaned, dialect));
+        if (fromIndex < 0) continue;
+        const found = readFromTarget(cleaned.slice(fromIndex), expectedSchema);
+        if (found === null || (table !== null && found !== table)) return null;
+        table = found;
     }
 
+    return table;
+}
+
+// A character of an unquoted identifier or keyword, non-ASCII letters included.
+const WORD_CHAR_RE = /[\p{L}\p{M}\p{N}_$]/u;
+
+/**
+ * Index of the first `FROM` outside parentheses and quoted identifiers in
+ * `masked`, a statement whose string literals and comments `maskNonCode` has
+ * blanked; -1 when there is none.
+ */
+function topLevelFromIndex(masked: string): number {
+    let depth = 0;
+    let index = 0;
+
+    while (index < masked.length) {
+        const char = masked[index];
+
+        if (char === '"' || char === '`') {
+            index = skipQuotedSegment(masked, index, char);
+        } else if (char === '[') {
+            index = skipBracketIdentifier(masked, index);
+        } else if (char === '(') {
+            depth += 1;
+            index += 1;
+        } else if (char === ')') {
+            depth = Math.max(0, depth - 1);
+            index += 1;
+        } else if (WORD_CHAR_RE.test(char)) {
+            let end = index + 1;
+            while (end < masked.length && WORD_CHAR_RE.test(masked[end])) {
+                end += 1;
+            }
+            if (depth === 0 && masked.slice(index, end).toUpperCase() === 'FROM') {
+                return index;
+            }
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+
+    return -1;
+}
+
+/**
+ * The table named right after `FROM` at the start of `fromClause`, or null for
+ * a derived table (`FROM (SELECT …)`) or a schema other than `expectedSchema`.
+ */
+function readFromTarget(fromClause: string, expectedSchema?: string | null): string | null {
     // Match an optionally schema-qualified identifier. Each identifier can be
     // quoted independently, for example `Ops`.`Addresses` or Ops.Addresses.
     // An unquoted name may hold non-ASCII letters (`订单`, `café`), so it is
     // matched with Unicode classes: ASCII `\w` would cut `café` to `caf`.
-    const fromMatch = cleaned.match(
-        /\bFROM\s+(?:(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\p{L}\p{M}\p{N}_$]+))\s*\.\s*)?(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\p{L}\p{M}\p{N}_$]+))/iu,
+    const fromMatch = fromClause.match(
+        /^FROM\s+(?:(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\p{L}\p{M}\p{N}_$]+))\s*\.\s*)?(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\p{L}\p{M}\p{N}_$]+))/iu,
     );
     if (!fromMatch) return null;
 
