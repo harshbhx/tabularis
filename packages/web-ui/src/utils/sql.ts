@@ -366,8 +366,10 @@ export function extractTableName(sql: string, expectedSchema?: string | null): s
 
     // Match an optionally schema-qualified identifier. Each identifier can be
     // quoted independently, for example `Ops`.`Addresses` or Ops.Addresses.
+    // An unquoted name may hold non-ASCII letters (`订单`, `café`), so it is
+    // matched with Unicode classes: ASCII `\w` would cut `café` to `caf`.
     const fromMatch = cleaned.match(
-        /\bFROM\s+(?:(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\w$]+))\s*\.\s*)?(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\w$]+))/i,
+        /\bFROM\s+(?:(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\p{L}\p{M}\p{N}_$]+))\s*\.\s*)?(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\p{L}\p{M}\p{N}_$]+))/iu,
     );
     if (!fromMatch) return null;
 

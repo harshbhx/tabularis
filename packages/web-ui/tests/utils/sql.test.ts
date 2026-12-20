@@ -185,6 +185,28 @@ describe('sql utils', () => {
             expect(extractTableName('SELECT * FROM Other.Addresses', 'Ops')).toBeNull();
         });
 
+        it('should extract an unquoted table name with non-ASCII letters whole', () => {
+            expect(extractTableName('SELECT * FROM 订单')).toBe('订单');
+            expect(extractTableName('SELECT * FROM пользователи WHERE id = 1')).toBe(
+                'пользователи',
+            );
+            expect(extractTableName('SELECT * FROM café')).toBe('café');
+            expect(extractTableName('SELECT * FROM usuários WHERE id = 1')).toBe('usuários');
+            expect(extractTableName('select * from straße_2')).toBe('straße_2');
+            // Devanagari vowel signs are combining marks (\p{M}), not letters.
+            expect(extractTableName('SELECT * FROM उपयोगकर्ता')).toBe('उपयोगकर्ता');
+        });
+
+        it('should match a non-ASCII schema qualifier against the active schema', () => {
+            expect(extractTableName('SELECT * FROM ventas.año', 'ventas')).toBe('año');
+            expect(extractTableName('SELECT * FROM año_fiscal.pedidos', 'año_fiscal')).toBe(
+                'pedidos',
+            );
+            // Not cut at the first non-ASCII letter and read as an unqualified table.
+            expect(extractTableName('SELECT * FROM año_fiscal.pedidos')).toBeNull();
+            expect(extractTableName('SELECT * FROM año_fiscal.pedidos', 'otro')).toBeNull();
+        });
+
         it('should return null for non-SELECT queries', () => {
             expect(extractTableName('UPDATE users SET name="test"')).toBeNull();
             expect(extractTableName('DELETE FROM users')).toBeNull();
